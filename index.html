@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dashboard de Custos · Império das Bobinas</title>
+  <title>Dashboard de Custos Â· ImpÃ©rio das Bobinas</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     :root{--bg-primary:#0f172a;--bg-secondary:#1e293b;--bg-card:#1e293b;--border:#334155;--text-primary:#f1f5f9;--text-secondary:#94a3b8;--accent:#3b82f6}
@@ -51,13 +51,21 @@
 <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
 <script type="text/babel" data-presets="react">
+/* ================================================================
+   DASHBOARD DE CUSTOS â ImpÃ©rio das Bobinas
+   VersÃ£o: 1.0 | Google Sheets API v4 | Auto-refresh 3min
+================================================================ */
 const{useState,useEffect,useRef,useCallback,createContext,useContext,useMemo}=React;
+
+// ââ CONFIG ââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 const SHEET_ID='1cJPSsMEt8r9XbRShJbKL9GHa1rfGSE4RWGSa2m7OPqE';
 const SHEET_GID='904893745';
 const REFRESH_MS=3*60*1000;
 const CACHE_KEY='idb_cost_cache_v1';
 const CONFIG_KEY='idb_cost_config_v1';
 const COLORS={blue:'#3b82f6',green:'#22c55e',purple:'#a855f7',orange:'#f97316',pink:'#ec4899',cyan:'#06b6d4',yellow:'#eab308',red:'#ef4444'};
+
+// ââ FORMATTERS âââââââââââââââââââââââââââââââââââââââââââââââââââ
 const fmt={
   currency:v=>'R$ '+Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}),
   pct:v=>Number(v||0).toFixed(1)+'%',
@@ -65,45 +73,533 @@ const fmt={
   short:v=>{const n=Number(v||0);if(n>=1e6)return'R$ '+(n/1e6).toFixed(1)+'M';if(n>=1e3)return'R$ '+(n/1e3).toFixed(1)+'K';return fmt.currency(n)},
   month:d=>{if(!d)return'';const ms=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];return ms[d.getMonth()]+'/'+d.getFullYear().toString().slice(2)},
 };
-const parseVal=s=>{if(!s&&s!==0)return 0;const c=String(s).replace(/[R$s]/g,'').replace(/./g,'').replace(',','.');return parseFloat(c)||0};
-const parseDate=s=>{if(!s)return null;const m=String(s).match(/^(d{1,2})/(d{1,2})/(d{4})/);if(m)return new Date(+m[3],+m[2]-1,+m[1]);const d=new Date(s);return isNaN(d)?null:d};
+const parseVal=s=>{if(!s&&s!==0)return 0;const c=String(s).replace(/[R$\s]/g,'').replace(/\./g,'').replace(',','.');return parseFloat(c)||0};
+const parseDate=s=>{if(!s)return null;const m=String(s).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);if(m)return new Date(+m[3],+m[2]-1,+m[1]);const d=new Date(s);return isNaN(d)?null:d};
 const groupBy=(arr,k)=>arr.reduce((a,i)=>{const key=i[k]||'N/A';(a[key]=a[key]||[]).push(i);return a},{});
 const sumBy=(arr,k)=>arr.reduce((s,i)=>s+parseVal(i[k]),0);
+
+// ââ CONTEXTS âââââââââââââââââââââââââââââââââââââââââââââââââââââ
 const ThemeCtx=createContext({dark:true,toggle:()=>{}});
 const DataCtx=createContext({data:[],loading:true,error:null,refresh:()=>{},lastUpdate:null});
-const setChartDefaults=dark=>{Chart.defaults.color=dark?'#94a3b8':'#64748b';Chart.defaults.borderColor=dark?'#1e293b':'#f1f5f9';Chart.defaults.font.family="'Inter',system-ui,sans-serif";Chart.defaults.font.size=12;};
+
+// ââ CHART DEFAULTS âââââââââââââââââââââââââââââââââââââââââââââââ
+const setChartDefaults=dark=>{
+  Chart.defaults.color=dark?'#94a3b8':'#64748b';
+  Chart.defaults.borderColor=dark?'#1e293b':'#f1f5f9';
+  Chart.defaults.font.family="'Inter',system-ui,sans-serif";
+  Chart.defaults.font.size=12;
+};
 const destroyChart=ref=>{const c=Chart.getChart(ref.current);if(c)c.destroy()};
-const TOPTS=dark=>({responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:dark?'#94a3b8':'#64748b',padding:12}},tooltip:{backgroundColor:dark?'#1e293b':'#fff',titleColor:dark?'#f1f5f9':'#0f172a',bodyColor:dark?'#94a3b8':'#64748b',borderColor:dark?'#334155':'#e2e8f0',borderWidth:1,padding:10,callbacks:{label:c=>` ${c.dataset.label||''}: ${fmt.currency(c.raw)}`}}},scales:{x:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8'}},y:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8',callback:v=>fmt.short(v)}}}});
-const detectCols=hdrs=>{const h=hdrs.map(x=>String(x).toLowerCase().trim());const fi=(...ks)=>h.findIndex(x=>ks.some(k=>x.includes(k)));return{fornecedor:Math.max(fi('fornec','supplier','forn'),0),uf:fi('uf','estado','state'),produto:fi('produto','material','product','item','descri'),custoUnit:fi('custo unit','unit','valor unit'),quantidade:fi('quant','qtd','qty'),valorTotal:fi('valor total','total','valor','value'),data:fi('data','date'),mesRef:fi('mês ref','mes ref','mês','mes','referên','period'),categoria:fi('categ','tipo','type','classif')}};
-const parseRows=rows=>{if(!rows||rows.length<2)return[];const cols=detectCols(rows[0]);const result=[];for(let i=1;i<rows.length;i++){const r=rows[i];if(!r||r.every(c=>!c))continue;const vt=parseVal(r[cols.valorTotal]);if(vt===0&&!r[cols.fornecedor])continue;const ds=r[cols.data]||r[cols.mesRef]||'';const pd=parseDate(ds);const mr=String(r[cols.mesRef]||(pd?fmt.month(pd):'')).trim();result.push({fornecedor:String(r[cols.fornecedor]||'').trim(),uf:String(r[cols.uf]||'').trim(),produto:String(r[cols.produto]||'').trim(),custoUnit:parseVal(r[cols.custoUnit]),quantidade:parseVal(r[cols.quantidade]),valorTotal:vt,data:pd,dataStr:ds,mesRef:mr,categoria:String(r[cols.categoria]||'Matéria Prima').trim()})}return result};
-const fetchData=async apiKey=>{if(!apiKey)throw new Error('API_KEY_MISSING');const mr=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?key=${apiKey}`);if(!mr.ok){const e=await mr.json().catch(()=>({}));throw new Error(e?.error?.message||`HTTP ${mr.status}`)}const meta=await mr.json();const sh=meta.sheets?.find(s=>String(s.properties.sheetId)===SHEET_GID);const name=sh?.properties?.title||'Sheet1';const dr=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(name)}?key=${apiKey}`);if(!dr.ok){const e=await dr.json().catch(()=>({}));throw new Error(e?.error?.message||`HTTP ${dr.status}`)}const dj=await dr.json();return parseRows(dj.values||[])};
-const useConfig=()=>{const[cfg,setCfg]=useState(()=>{try{return JSON.parse(localStorage.getItem(CONFIG_KEY)||'{}')}catch{return{}}});const save=upd=>{const n={...cfg,...upd};setCfg(n);localStorage.setItem(CONFIG_KEY,JSON.stringify(n))};return[cfg,save]};
-const useSheetData=apiKey=>{const[data,setData]=useState([]);const[loading,setLoading]=useState(true);const[error,setError]=useState(null);const[lastUpdate,setLastUpdate]=useState(null);const load=useCallback(async(silent=false)=>{if(!silent)setLoading(true);setError(null);try{if(!silent){const ca=localStorage.getItem(CACHE_KEY);if(ca){const{data:cd,ts}=JSON.parse(ca);if(Date.now()-ts<REFRESH_MS){setData(cd);setLastUpdate(new Date(ts));setLoading(false)}}}const fresh=await fetchData(apiKey);setData(fresh);setLastUpdate(new Date());localStorage.setItem(CACHE_KEY,JSON.stringify({data:fresh,ts:Date.now()}))}catch(e){setError(e.message)}finally{setLoading(false)}},[apiKey]);useEffect(()=>{if(apiKey){load();const iv=setInterval(()=>load(true),REFRESH_MS);return()=>clearInterval(iv)}else setLoading(false)},[apiKey,load]);return{data,loading,error,refresh:()=>load(),lastUpdate}};
-const computeKPIs=(filtered,all)=>{const total=sumBy(filtered,'valorTotal');const matPrima=sumBy(filtered.filter(r=>r.categoria==='Matéria Prima'),'valorTotal');const variavel=sumBy(filtered.filter(r=>r.categoria!=='Matéria Prima'),'valorTotal');const qtd=filtered.length;const ticket=qtd?total/qtd:0;const bf=groupBy(filtered,'fornecedor');const topF=Object.entries(bf).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total)[0];const meses=[...new Set(all.map(r=>r.mesRef).filter(Boolean))].sort();const ma=meses[meses.length-1];const mp=meses[meses.length-2];const ta=sumBy(all.filter(r=>r.mesRef===ma),'valorTotal');const tp=sumBy(all.filter(r=>r.mesRef===mp),'valorTotal');const varPct=tp?((ta-tp)/tp)*100:0;return{total,matPrima,variavel,qtd,ticket,topF,varPct,ma,mp,ta,tp}};
-const buildCharts=(all,filtered)=>{const bm=groupBy(all,'mesRef');const meses=Object.keys(bm).filter(Boolean).sort();const ev={labels:meses,matPrima:meses.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria==='Matéria Prima'),'valorTotal')),variavel:meses.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria!=='Matéria Prima'),'valorTotal')),total:meses.map(m=>sumBy(bm[m]||[],'valorTotal'))};const mp=sumBy(filtered.filter(r=>r.categoria==='Matéria Prima'),'valorTotal');const vr=sumBy(filtered.filter(r=>r.categoria!=='Matéria Prima'),'valorTotal');const bf=groupBy(filtered,'fornecedor');const tf=Object.entries(bf).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total).slice(0,5);const bp=groupBy(filtered,'produto');const tp=Object.entries(bp).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total).slice(0,5);const l3=meses.slice(-3);const comp={labels:l3,mp:l3.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria==='Matéria Prima'),'valorTotal')),vr:l3.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria!=='Matéria Prima'),'valorTotal'))};let acc=0;const acum={labels:meses,values:ev.total.map(v=>(acc+=v))};return{ev,cat:{mp,vr},tf,tp,comp,acum}};
+const TOPTS=dark=>({
+  responsive:true,maintainAspectRatio:false,
+  plugins:{
+    legend:{labels:{color:dark?'#94a3b8':'#64748b',padding:12}},
+    tooltip:{backgroundColor:dark?'#1e293b':'#fff',titleColor:dark?'#f1f5f9':'#0f172a',bodyColor:dark?'#94a3b8':'#64748b',borderColor:dark?'#334155':'#e2e8f0',borderWidth:1,padding:10,callbacks:{label:c=>` ${c.dataset.label||''}: ${fmt.currency(c.raw)}`}}
+  },
+  scales:{
+    x:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8'}},
+    y:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8',callback:v=>fmt.short(v)}}
+  }
+});
+
+// ââ DATA SERVICE âââââââââââââââââââââââââââââââââââââââââââââââââ
+const detectCols=hdrs=>{
+  const h=hdrs.map(x=>String(x).toLowerCase().trim());
+  const fi=(...ks)=>h.findIndex(x=>ks.some(k=>x.includes(k)));
+  return{fornecedor:Math.max(fi('fornec','supplier','forn'),0),uf:fi('uf','estado','state'),produto:fi('produto','material','product','item','descri'),custoUnit:fi('custo unit','unit','valor unit'),quantidade:fi('quant','qtd','qty'),valorTotal:fi('valor total','total','valor','value'),data:fi('data','date'),mesRef:fi('mÃªs ref','mes ref','mÃªs','mes','referÃªn','period'),categoria:fi('categ','tipo','type','classif')};
+};
+const parseRows=rows=>{
+  if(!rows||rows.length<2)return[];
+  const cols=detectCols(rows[0]);
+  const result=[];
+  for(let i=1;i<rows.length;i++){
+    const r=rows[i];
+    if(!r||r.every(c=>!c))continue;
+    const vt=parseVal(r[cols.valorTotal]);
+    if(vt===0&&!r[cols.fornecedor])continue;
+    const ds=r[cols.data]||r[cols.mesRef]||'';
+    const pd=parseDate(ds);
+    const mr=String(r[cols.mesRef]||(pd?fmt.month(pd):'')).trim();
+    result.push({fornecedor:String(r[cols.fornecedor]||'').trim(),uf:String(r[cols.uf]||'').trim(),produto:String(r[cols.produto]||'').trim(),custoUnit:parseVal(r[cols.custoUnit]),quantidade:parseVal(r[cols.quantidade]),valorTotal:vt,data:pd,dataStr:ds,mesRef:mr,categoria:String(r[cols.categoria]||'MatÃ©ria Prima').trim()});
+  }
+  return result;
+};
+
+const fetchData=async apiKey=>{
+  if(!apiKey)throw new Error('API_KEY_MISSING');
+  const mr=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?key=${apiKey}`);
+  if(!mr.ok){const e=await mr.json().catch(()=>({}));throw new Error(e?.error?.message||`HTTP ${mr.status}`)}
+  const meta=await mr.json();
+  const sh=meta.sheets?.find(s=>String(s.properties.sheetId)===SHEET_GID);
+  const name=sh?.properties?.title||'Sheet1';
+  const dr=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(name)}?key=${apiKey}`);
+  if(!dr.ok){const e=await dr.json().catch(()=>({}));throw new Error(e?.error?.message||`HTTP ${dr.status}`)}
+  const dj=await dr.json();
+  return parseRows(dj.values||[]);
+};
+
+// ââ HOOKS ââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+const useConfig=()=>{
+  const[cfg,setCfg]=useState(()=>{try{return JSON.parse(localStorage.getItem(CONFIG_KEY)||'{}')}catch{return{}}});
+  const save=upd=>{const n={...cfg,...upd};setCfg(n);localStorage.setItem(CONFIG_KEY,JSON.stringify(n))};
+  return[cfg,save];
+};
+
+const useSheetData=apiKey=>{
+  const[data,setData]=useState([]);
+  const[loading,setLoading]=useState(true);
+  const[error,setError]=useState(null);
+  const[lastUpdate,setLastUpdate]=useState(null);
+  const load=useCallback(async(silent=false)=>{
+    if(!silent)setLoading(true);
+    setError(null);
+    try{
+      if(!silent){const ca=localStorage.getItem(CACHE_KEY);if(ca){const{data:cd,ts}=JSON.parse(ca);if(Date.now()-ts<REFRESH_MS){setData(cd);setLastUpdate(new Date(ts));setLoading(false)}}}
+      const fresh=await fetchData(apiKey);
+      setData(fresh);setLastUpdate(new Date());
+      localStorage.setItem(CACHE_KEY,JSON.stringify({data:fresh,ts:Date.now()}));
+    }catch(e){setError(e.message)}
+    finally{setLoading(false)}
+  },[apiKey]);
+  useEffect(()=>{if(apiKey){load();const iv=setInterval(()=>load(true),REFRESH_MS);return()=>clearInterval(iv)}else setLoading(false)},[apiKey,load]);
+  return{data,loading,error,refresh:()=>load(),lastUpdate};
+};
+
+// ââ KPI COMPUTATION ââââââââââââââââââââââââââââââââââââââââââââââ
+const computeKPIs=(filtered,all)=>{
+  const total=sumBy(filtered,'valorTotal');
+  const matPrima=sumBy(filtered.filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal');
+  const variavel=sumBy(filtered.filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal');
+  const qtd=filtered.length;
+  const ticket=qtd?total/qtd:0;
+  const bf=groupBy(filtered,'fornecedor');
+  const topF=Object.entries(bf).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total)[0];
+  const meses=[...new Set(all.map(r=>r.mesRef).filter(Boolean))].sort();
+  const ma=meses[meses.length-1];const mp=meses[meses.length-2];
+  const ta=sumBy(all.filter(r=>r.mesRef===ma),'valorTotal');
+  const tp=sumBy(all.filter(r=>r.mesRef===mp),'valorTotal');
+  const varPct=tp?((ta-tp)/tp)*100:0;
+  return{total,matPrima,variavel,qtd,ticket,topF,varPct,ma,mp,ta,tp};
+};
+
+const buildCharts=(all,filtered)=>{
+  const bm=groupBy(all,'mesRef');
+  const meses=Object.keys(bm).filter(Boolean).sort();
+  const ev={labels:meses,matPrima:meses.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal')),variavel:meses.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal')),total:meses.map(m=>sumBy(bm[m]||[],'valorTotal'))};
+  const mp=sumBy(filtered.filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal');
+  const vr=sumBy(filtered.filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal');
+  const bf=groupBy(filtered,'fornecedor');
+  const tf=Object.entries(bf).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total).slice(0,5);
+  const bp=groupBy(filtered,'produto');
+  const tp=Object.entries(bp).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal')})).sort((a,b)=>b.total-a.total).slice(0,5);
+  const l3=meses.slice(-3);
+  const comp={labels:l3,mp:l3.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal')),vr:l3.map(m=>sumBy((bm[m]||[]).filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal'))};
+  let acc=0;const acum={labels:meses,values:ev.total.map(v=>(acc+=v))};
+  return{ev,cat:{mp,vr},tf,tp,comp,acum};
+};
+
+// ââ UI ATOMS âââââââââââââââââââââââââââââââââââââââââââââââââââââ
 const Sk=({w='100%',h=20})=><div className="skeleton" style={{width:w,height:h}}/>;
-const useChartRef=()=>{const ref=useRef(null);useEffect(()=>()=>{destroyChart(ref)},[]);return ref};
-const KPICard=({title,value,icon,color='blue',trend,trendLabel,loading,sub})=>{const cs={blue:{bg:'#3b82f611',border:'#3b82f6',text:'#3b82f6'},green:{bg:'#22c55e11',border:'#22c55e',text:'#22c55e'},purple:{bg:'#a855f711',border:'#a855f7',text:'#a855f7'},orange:{bg:'#f9731611',border:'#f97316',text:'#f97316'},pink:{bg:'#ec489911',border:'#ec4899',text:'#ec4899'},cyan:{bg:'#06b6d411',border:'#06b6d4',text:'#06b6d4'}};const c=cs[color]||cs.blue;return(<div className="card kpi-card p-5 fade-in" style={{borderLeft:`3px solid ${c.border}`}}><div style={{display:'flex',alignItems:'start',justifyContent:'space-between',marginBottom:12}}><span style={{fontSize:11,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.05em',fontWeight:600}}>{title}</span><div style={{background:c.bg,color:c.text,padding:6,borderRadius:8,fontSize:16}}>{icon}</div></div>{loading?<><Sk h={28} w="70%"/><div style={{marginTop:8}}><Sk h={14} w="50%"/></div></>:<><div style={{fontSize:20,fontWeight:700,lineHeight:1.2,marginBottom:4}}>{value}</div>{sub&&<div style={{fontSize:12,color:'var(--text-secondary)'}}>{sub}</div>}{trend!==undefined&&<div style={{fontSize:12,marginTop:6}} className={trend>=0?'trend-up':'trend-down'}>{trend>=0?'↑':'↓'} {Math.abs(trend).toFixed(1)}% {trendLabel}</div>}</>}</div>)};
-const ChartCard=({title,children,h=260,loading})=>(<div className="card p-5 fade-in"><h3 style={{fontSize:12,fontWeight:600,marginBottom:14,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.05em'}}>{title}</h3>{loading?<Sk h={h}/>:<div style={{position:'relative',width:'100%',height:h}}>{children}</div>}</div>);
-const LineEvolution=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current||!data?.labels?.length)return;destroyChart(ref);new Chart(ref.current,{type:'line',data:{labels:data.labels,datasets:[{label:'Total',data:data.total,borderColor:COLORS.blue,backgroundColor:COLORS.blue+'22',tension:.4,fill:true,pointRadius:4,pointHoverRadius:6},{label:'Matéria Prima',data:data.matPrima,borderColor:COLORS.green,backgroundColor:'transparent',tension:.4,borderDash:[5,3],pointRadius:3},{label:'Custo Variável',data:data.variavel,borderColor:COLORS.purple,backgroundColor:'transparent',tension:.4,borderDash:[5,3],pointRadius:3}]},options:TOPTS(dark)})},[data,dark]);return<canvas ref={ref}/>};
-const PieCategoria=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current)return;destroyChart(ref);const tot=data.mp+data.vr;new Chart(ref.current,{type:'doughnut',data:{labels:['Matéria Prima','Custo Variável'],datasets:[{data:[data.mp,data.vr],backgroundColor:[COLORS.blue,COLORS.purple],borderWidth:0,hoverOffset:8}]},options:{responsive:true,maintainAspectRatio:false,cutout:'65%',plugins:{legend:{position:'bottom',labels:{color:dark?'#94a3b8':'#64748b',padding:16}},tooltip:{backgroundColor:dark?'#1e293b':'#fff',titleColor:dark?'#f1f5f9':'#0f172a',bodyColor:dark?'#94a3b8':'#64748b',borderColor:dark?'#334155':'#e2e8f0',borderWidth:1,callbacks:{label:c=>` ${c.label}: ${fmt.currency(c.raw)} (${tot?fmt.pct(c.raw/tot*100):'0%'})`}}}}}})},[data,dark]);return<canvas ref={ref}/>};
-const BarFornec=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current||!data?.length)return;destroyChart(ref);const opts=TOPTS(dark);opts.plugins.legend.display=false;new Chart(ref.current,{type:'bar',data:{labels:data.map(f=>f.nome.length>18?f.nome.slice(0,18)+'…':f.nome),datasets:[{label:'Total',data:data.map(f=>f.total),backgroundColor:COLORS.blue+'cc',borderRadius:6}]},options:opts})},[data,dark]);return<canvas ref={ref}/>};
-const BarProduto=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current||!data?.length)return;destroyChart(ref);const opts={...TOPTS(dark),indexAxis:'y'};opts.plugins.legend.display=false;opts.scales={x:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8',callback:v=>fmt.short(v)}},y:{grid:{display:false},ticks:{color:dark?'#64748b':'#94a3b8'}}};new Chart(ref.current,{type:'bar',data:{labels:data.map(p=>p.nome.length>22?p.nome.slice(0,22)+'…':p.nome),datasets:[{label:'Total',data:data.map(p=>p.total),backgroundColor:COLORS.green+'cc',borderRadius:6}]},options:opts})},[data,dark]);return<canvas ref={ref}/>};
-const BarComparativo=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current||!data?.labels?.length)return;destroyChart(ref);new Chart(ref.current,{type:'bar',data:{labels:data.labels,datasets:[{label:'Matéria Prima',data:data.mp,backgroundColor:COLORS.blue+'cc',borderRadius:4},{label:'Custo Variável',data:data.vr,backgroundColor:COLORS.purple+'cc',borderRadius:4}]},options:TOPTS(dark)})},[data,dark]);return<canvas ref={ref}/>};
-const AreaAcumulado=({data,dark})=>{const ref=useChartRef();useEffect(()=>{if(!ref.current||!data?.labels?.length)return;destroyChart(ref);const opts=TOPTS(dark);opts.plugins.tooltip.callbacks.label=c=>` Acumulado: ${fmt.currency(c.raw)}`;new Chart(ref.current,{type:'line',data:{labels:data.labels,datasets:[{label:'Custo Acumulado',data:data.values,borderColor:COLORS.cyan,backgroundColor:COLORS.cyan+'33',fill:true,tension:.4,pointRadius:4}]},options:opts})},[data,dark]);return<canvas ref={ref}/>};
-const Filters=({filters,setFilters,options})=>{const has=Object.values(filters).some(Boolean);return(<div className="card p-4 fade-in no-print"><div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}><span style={{fontSize:13,fontWeight:600}}>🔍 Filtros</span>{has&&<button className="btn btn-secondary" style={{padding:'4px 10px',fontSize:12}} onClick={()=>setFilters({})}>✕ Limpar</button>}</div><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))',gap:10}}>{[{k:'periodo',l:'Período',o:options.periodos},{k:'fornecedor',l:'Fornecedor',o:options.fornecedores},{k:'produto',l:'Produto',o:options.produtos},{k:'uf',l:'UF',o:options.ufs},{k:'categoria',l:'Categoria',o:['Matéria Prima','Variável']}].map(({k,l,o})=>(<div key={k}><label style={{fontSize:11,color:'var(--text-secondary)',display:'block',marginBottom:4}}>{l}</label><select className="input" value={filters[k]||''} onChange={e=>setFilters(p=>({...p,[k]:e.target.value}))}><option value="">Todos</option>{(o||[]).map(x=><option key={x} value={x}>{x}</option>)}</select></div>))}</div></div>)};
-const DashboardPage=()=>{const{data,loading}=useContext(DataCtx);const{dark}=useContext(ThemeCtx);const[filters,setFilters]=useState({});const filtered=useMemo(()=>data.filter(r=>{if(filters.fornecedor&&r.fornecedor!==filters.fornecedor)return false;if(filters.produto&&r.produto!==filters.produto)return false;if(filters.uf&&r.uf!==filters.uf)return false;if(filters.categoria&&r.categoria!==filters.categoria)return false;if(filters.periodo&&r.mesRef!==filters.periodo)return false;return true}),[data,filters]);const opts=useMemo(()=>({periodos:[...new Set(data.map(r=>r.mesRef).filter(Boolean))].sort(),fornecedores:[...new Set(data.map(r=>r.fornecedor).filter(Boolean))].sort(),produtos:[...new Set(data.map(r=>r.produto).filter(Boolean))].sort(),ufs:[...new Set(data.map(r=>r.uf).filter(Boolean))].sort()}),[data]);const kpis=useMemo(()=>computeKPIs(filtered,data),[filtered,data]);const charts=useMemo(()=>buildCharts(data,filtered),[data,filtered]);return(<div style={{display:'flex',flexDirection:'column',gap:20}}><Filters filters={filters} setFilters={setFilters} options={opts}/><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(190px,1fr))',gap:14}}><KPICard loading={loading} title="Total Gasto" value={fmt.currency(kpis.total)} icon="💰" color="blue"/><KPICard loading={loading} title="Matéria Prima" value={fmt.currency(kpis.matPrima)} icon="🏭" color="green" sub={kpis.total?fmt.pct(kpis.matPrima/kpis.total*100)+' do total':''}/><KPICard loading={loading} title="Custo Variável" value={fmt.currency(kpis.variavel)} icon="📦" color="purple" sub={kpis.total?fmt.pct(kpis.variavel/kpis.total*100)+' do total':''}/><KPICard loading={loading} title="Nº de Compras" value={fmt.num(kpis.qtd)} icon="🛒" color="orange"/><KPICard loading={loading} title="Ticket Médio" value={fmt.currency(kpis.ticket)} icon="📊" color="cyan"/><KPICard loading={loading} title="Top Fornecedor" value={kpis.topF?.nome||'—'} icon="🏆" color="pink" sub={kpis.topF?fmt.currency(kpis.topF.total):''} trend={kpis.varPct} trendLabel="vs mês ant."/></div><div style={{display:'grid',gridTemplateColumns:'2fr 1fr',gap:16}}><ChartCard title="Evolução Mensal de Custos" loading={loading} h={280}><LineEvolution data={charts.ev} dark={dark}/></ChartCard><ChartCard title="Distribuição por Categoria" loading={loading} h={280}><PieCategoria data={charts.cat} dark={dark}/></ChartCard></div><div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:16}}><ChartCard title="Top 5 Fornecedores" loading={loading} h={240}><BarFornec data={charts.tf} dark={dark}/></ChartCard><ChartCard title="Top 5 Produtos (Maior Gasto)" loading={loading} h={240}><BarProduto data={charts.tp} dark={dark}/></ChartCard></div><div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:16}}><ChartCard title="Comparativo Mensal (Últimos 3 meses)" loading={loading} h={240}><BarComparativo data={charts.comp} dark={dark}/></ChartCard><ChartCard title="Curva de Custo Acumulado" loading={loading} h={240}><AreaAcumulado data={charts.acum} dark={dark}/></ChartCard></div></div>)};
-const ReportsPage=()=>{const{data,loading}=useContext(DataCtx);const[tab,setTab]=useState('fin');const byMes=useMemo(()=>groupBy(data,'mesRef'),[data]);const meses=useMemo(()=>Object.keys(byMes).filter(Boolean).sort(),[byMes]);const totalG=sumBy(data,'valorTotal');const byF=useMemo(()=>Object.entries(groupBy(data,'fornecedor')).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal'),qtd:v.length})).sort((a,b)=>b.total-a.total),[data]);const byC=useMemo(()=>Object.entries(groupBy(data,'categoria')).map(([k,v])=>({cat:k,total:sumBy(v,'valorTotal'),qtd:v.length})).sort((a,b)=>b.total-a.total),[data]);
-const exportCSV=()=>{const h=['Fornecedor','UF','Produto','Custo Unit.','Quantidade','Valor Total','Data','Mês Ref','Categoria'];const rows=data.map(r=>[r.fornecedor,r.uf,r.produto,r.custoUnit,r.quantidade,r.valorTotal,r.dataStr,r.mesRef,r.categoria]);const csv=[h,...rows].map(r=>r.map(c=>`"${String(c||'').replace(/"/g,'""')}"`).join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'}));a.download='relatorio_custos.csv';a.click()};
-const exportXLSX=()=>{const ws_d=[['Fornecedor','UF','Produto','Custo Unitário','Quantidade','Valor Total','Data','Mês Ref','Categoria'],...data.map(r=>[r.fornecedor,r.uf,r.produto,r.custoUnit,r.quantidade,r.valorTotal,r.dataStr,r.mesRef,r.categoria])];const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(ws_d),'Dados');XLSX.writeFile(wb,'relatorio_custos.xlsx')};
-const thS={padding:'10px 14px',fontSize:12,fontWeight:600,color:'var(--text-secondary)',textAlign:'left',borderBottom:'1px solid var(--border)',whiteSpace:'nowrap'};const tdS={padding:'10px 14px',fontSize:13,borderBottom:'1px solid var(--border)22'};const tabs=[{id:'fin',l:'Financeiro'},{id:'forn',l:'Fornecedores'},{id:'cat',l:'Categorias'},{id:'det',l:'Dados Detalhados'}];
-return(<div style={{display:'flex',flexDirection:'column',gap:20}}><div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:10}}><h2 style={{fontSize:18,fontWeight:700}}>📋 Relatórios Gerenciais</h2><div className="no-print" style={{display:'flex',gap:8}}><button className="btn btn-secondary" onClick={exportCSV}>⬇ CSV</button><button className="btn btn-secondary" onClick={exportXLSX}>⬇ Excel</button><button className="btn btn-primary" onClick={()=>window.print()}>🖨 PDF</button></div></div><div style={{display:'flex',gap:2,borderBottom:'1px solid var(--border)'}}>{tabs.map(t=><button key={t.id} onClick={()=>setTab(t.id)} style={{padding:'8px 16px',fontSize:13,fontWeight:tab===t.id?600:400,cursor:'pointer',background:'none',border:'none',borderBottom:tab===t.id?`2px solid ${COLORS.blue}`:'2px solid transparent',color:tab===t.id?COLORS.blue:'var(--text-secondary)',marginBottom:'-1px',transition:'all .2s'}}>{t.l}</button>)}</div>{loading?<Sk h={300}/>:(<div className="card fade-in" style={{overflowX:'auto'}}>{tab==='fin'&&<table style={{width:'100%',borderCollapse:'collapse'}}><thead><tr><th style={thS}>Mês Ref.</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>Mat. Prima</th><th style={{...thS,textAlign:'right'}}>Variável</th><th style={{...thS,textAlign:'right'}}>Compras</th><th style={{...thS,textAlign:'right'}}>Ticket Médio</th></tr></thead><tbody>{meses.map(m=>{const rows=byMes[m];const tot=sumBy(rows,'valorTotal');const mp=sumBy(rows.filter(r=>r.categoria==='Matéria Prima'),'valorTotal');const vr=sumBy(rows.filter(r=>r.categoria!=='Matéria Prima'),'valorTotal');return(<tr key={m}><td style={tdS}><strong>{m}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(tot)}</td><td style={{...tdS,textAlign:'right',color:COLORS.green}}>{fmt.currency(mp)}</td><td style={{...tdS,textAlign:'right',color:COLORS.purple}}>{fmt.currency(vr)}</td><td style={{...tdS,textAlign:'right'}}>{rows.length}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(rows.length?tot/rows.length:0)}</td></tr>)})}<tr style={{background:'var(--bg-secondary)'}}><td style={{...tdS,fontWeight:700}}>TOTAL</td><td style={{...tdS,textAlign:'right',fontWeight:700,color:COLORS.blue}}>{fmt.currency(totalG)}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(sumBy(data.filter(r=>r.categoria==='Matéria Prima'),'valorTotal'))}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(sumBy(data.filter(r=>r.categoria!=='Matéria Prima'),'valorTotal'))}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{data.length}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(data.length?totalG/data.length:0)}</td></tr></tbody></table>}{tab==='forn'&&<table style={{width:'100%',borderCollapse:'collapse'}}><thead><tr><th style={{...thS,width:30}}>#</th><th style={thS}>Fornecedor</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>Participação</th><th style={{...thS,textAlign:'right'}}>Compras</th><th style={{...thS,textAlign:'right'}}>Ticket Médio</th></tr></thead><tbody>{byF.map((f,i)=><tr key={f.nome}><td style={{...tdS,color:'var(--text-secondary)',fontWeight:600}}>{i+1}</td><td style={tdS}><strong>{f.nome}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(f.total)}</td><td style={{...tdS,textAlign:'right'}}><div style={{display:'flex',alignItems:'center',justifyContent:'flex-end',gap:8}}><span>{totalG?fmt.pct(f.total/totalG*100):'0%'}</span><div style={{width:60,height:6,background:'var(--border)',borderRadius:3}}><div style={{width:`${totalG?f.total/totalG*100:0}%`,height:'100%',background:COLORS.blue,borderRadius:3}}/></div></div></td><td style={{...tdS,textAlign:'right'}}>{f.qtd}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(f.qtd?f.total/f.qtd:0)}</td></tr>)}</tbody></table>}{tab==='cat'&&<table style={{width:'100%',borderCollapse:'collapse'}}><thead><tr><th style={thS}>Categoria</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>Participação</th><th style={{...thS,textAlign:'right'}}>Itens</th></tr></thead><tbody>{byC.map(c=><tr key={c.cat}><td style={tdS}><strong>{c.cat}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(c.total)}</td><td style={{...tdS,textAlign:'right'}}><div style={{display:'flex',alignItems:'center',justifyContent:'flex-end',gap:8}}><span>{totalG?fmt.pct(c.total/totalG*100):'0%'}</span><div style={{width:80,height:6,background:'var(--border)',borderRadius:3}}><div style={{width:`${totalG?c.total/totalG*100:0}%`,height:'100%',background:COLORS.purple,borderRadius:3}}/></div></div></td><td style={{...tdS,textAlign:'right'}}>{c.qtd}</td></tr>)}</tbody></table>}{tab==='det'&&<div><div style={{padding:'10px 14px',fontSize:12,color:'var(--text-secondary)'}}>Exibindo {Math.min(data.length,500)} de {data.length} registros</div><div style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse'}}><thead><tr>{['Fornecedor','UF','Produto','Custo Unit.','Qtd.','Valor Total','Data','Mês Ref','Categoria'].map(h=><th key={h} style={thS}>{h}</th>)}</tr></thead><tbody>{data.slice(0,500).map((r,i)=><tr key={i}><td style={tdS}>{r.fornecedor}</td><td style={tdS}>{r.uf}</td><td style={tdS}>{r.produto}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(r.custoUnit)}</td><td style={{...tdS,textAlign:'right'}}>{fmt.num(r.quantidade)}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(r.valorTotal)}</td><td style={tdS}>{r.dataStr}</td><td style={tdS}>{r.mesRef}</td><td style={tdS}><span className="badge" style={{background:r.categoria==='Matéria Prima'?COLORS.blue+'22':COLORS.purple+'22',color:r.categoria==='Matéria Prima'?COLORS.blue:COLORS.purple}}>{r.categoria}</span></td></tr>)}</tbody></table></div></div>}</div>)}</div>)};
-const SetupPage=({onSave})=>{const[key,setKey]=useState('');const[loading,setLoading]=useState(false);const[msg,setMsg]=useState(null);const test=async()=>{if(!key.trim()){setMsg({t:'e',txt:'Digite a API Key primeiro.'});return}setLoading(true);setMsg(null);try{const r=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?key=${key.trim()}`);const j=await r.json();if(j.error)throw new Error(j.error.message);setMsg({t:'s',txt:`✅ Conexão OK! Planilha: "${j.properties?.title}"`})}catch(e){setMsg({t:'e',txt:`❌ ${e.message}`})}finally{setLoading(false)}};return(<div style={{maxWidth:540,margin:'0 auto',padding:'20px 0'}}><div className="card p-6 fade-in"><div style={{textAlign:'center',marginBottom:24}}><div style={{fontSize:48,marginBottom:12}}>🔑</div><h2 style={{fontSize:20,fontWeight:700,marginBottom:8}}>Configurar Google Sheets API</h2><p style={{color:'var(--text-secondary)',fontSize:14,lineHeight:1.6}}>Conecte seu dashboard à planilha do Google Sheets em 5 minutos.</p></div><div style={{background:'var(--bg-secondary)',borderRadius:10,padding:16,marginBottom:20}}><p style={{fontSize:13,fontWeight:600,marginBottom:10}}>📋 Passo a passo para criar sua API Key gratuita:</p><ol style={{fontSize:13,color:'var(--text-secondary)',lineHeight:2.2,paddingLeft:18}}><li>Acesse <a href="https://console.cloud.google.com" target="_blank" rel="noreferrer" style={{color:COLORS.blue}}>console.cloud.google.com</a></li><li>Crie ou selecione um projeto</li><li>Menu ➝ <strong>APIs & Services</strong> ➝ <strong>Enable APIs & Services</strong></li><li>Pesquise e habilite <strong>"Google Sheets API"</strong></li><li>Menu ➝ <strong>Credentials</strong> ➝ <strong>+ Create Credentials</strong> ➝ <strong>API Key</strong></li><li>Copie a chave gerada e cole no campo abaixo</li></ol></div><div style={{marginBottom:16}}><label style={{fontSize:12,fontWeight:600,display:'block',marginBottom:6,color:'var(--text-secondary)'}}>SUA GOOGLE API KEY</label><input className="input" type="password" placeholder="AIzaSy..." value={key} onChange={e=>setKey(e.target.value)} onKeyDown={e=>e.key==='Enter'&&test()}/></div>{msg&&<div style={{padding:'10px 14px',borderRadius:8,fontSize:13,marginBottom:16,background:msg.t==='s'?'#22c55e22':'#ef444422',color:msg.t==='s'?'#22c55e':'#ef4444',border:`1px solid ${msg.t==='s'?'#22c55e44':'#ef444444'}`}}>{msg.txt}</div>}<div style={{display:'flex',gap:10}}><button className="btn btn-secondary" style={{flex:1}} onClick={test} disabled={loading}>{loading?'🔄 Testando...':'🧪 Testar Conexão'}</button><button className="btn btn-primary" style={{flex:1}} onClick={()=>msg?.t==='s'&&onSave(key.trim())} disabled={!msg||msg.t!=='s'}>✅ Salvar e Conectar</button></div><p style={{fontSize:11,color:'var(--text-secondary)',textAlign:'center',marginTop:16,lineHeight:1.6}}>⚠️ A planilha deve estar compartilhada como <strong>"Qualquer pessoa com o link pode visualizar"</strong>.<br/>Sua chave é salva apenas no seu navegador (localStorage).</p></div></div>)};
-const SettingsPage=({cfg,setCfg})=>{const[key,setKey]=useState(cfg.apiKey||'');const[ok,setOk]=useState(false);const save=()=>{setCfg({apiKey:key});localStorage.removeItem(CACHE_KEY);setOk(true);setTimeout(()=>setOk(false),2000)};return(<div style={{maxWidth:520,margin:'0 auto',padding:'20px 0'}}><div className="card p-6 fade-in"><h2 style={{fontSize:18,fontWeight:700,marginBottom:20}}>⚙️ Configurações</h2><div style={{marginBottom:16}}><label style={{fontSize:12,fontWeight:600,display:'block',marginBottom:6,color:'var(--text-secondary)'}}>GOOGLE SHEETS API KEY</label><input className="input" type="password" value={key} onChange={e=>setKey(e.target.value)} placeholder="AIzaSy..."/></div><div style={{marginBottom:20,padding:14,background:'var(--bg-secondary)',borderRadius:10,fontSize:12,color:'var(--text-secondary)',lineHeight:1.8}}><strong style={{display:'block',marginBottom:4}}>Planilha conectada:</strong>ID: <code>{SHEET_ID}</code><br/>GID (aba): <code>{SHEET_GID}</code><br/>Auto-refresh: a cada 3 minutos<br/>Última atualização: salva em cache local</div><button className="btn btn-primary" style={{width:'100%'}} onClick={save}>{ok?'✅ Salvo!':'💾 Salvar Configurações'}</button><div style={{marginTop:12,textAlign:'center'}}><button style={{fontSize:12,color:'var(--text-secondary)',background:'none',border:'none',cursor:'pointer'}} onClick={()=>{localStorage.removeItem(CACHE_KEY);window.location.reload()}}>🔄 Limpar cache e recarregar</button></div></div></div>)};
-const Sidebar=({page,setPage})=>{const{data,lastUpdate,refresh,loading}=useContext(DataCtx);const nav=[{id:'dashboard',l:'📊 Dashboard'},{id:'reports',l:'📋 Relatórios'},{id:'settings',l:'⚙️ Configurações'}];return(<div id="sidebar" className="sidebar" style={{width:210,flexShrink:0,padding:'16px 10px',display:'flex',flexDirection:'column',gap:6}}><div style={{padding:'8px 8px 16px',marginBottom:2,borderBottom:'1px solid var(--border)'}}><div style={{fontWeight:800,fontSize:14}}>💰 Cost Dashboard</div><div style={{fontSize:11,color:'var(--text-secondary)',marginTop:2}}>Império das Bobinas</div></div>{nav.map(n=><div key={n.id} className={`nav-item${page===n.id?' active':''}`} onClick={()=>setPage(n.id)}>{n.l}</div>)}<div style={{marginTop:'auto',paddingTop:14,borderTop:'1px solid var(--border)'}}>{lastUpdate&&<div style={{fontSize:11,color:'var(--text-secondary)',marginBottom:6}}>🕐 {lastUpdate.toLocaleTimeString('pt-BR')}</div>}{data.length>0&&<div style={{fontSize:11,color:'var(--text-secondary)',marginBottom:10}}>{data.length} registros</div>}<button className="btn btn-secondary" style={{width:'100%',fontSize:12}} onClick={refresh} disabled={loading}>{loading?'⏳ Carregando...':'🔄 Atualizar Agora'}</button></div></div>)};
-const App=()=>{const[dark,setDark]=useState(true);const[page,setPage]=useState('dashboard');const[sidebarOpen,setSidebarOpen]=useState(false);const[cfg,setCfg]=useConfig();const toggleTheme=()=>{setDark(d=>{const n=!d;document.body.className=n?'':'lm';setChartDefaults(n);return n})};useEffect(()=>{document.body.className='';setChartDefaults(true)},[]);const{data,loading,error,refresh,lastUpdate}=useSheetData(cfg.apiKey);if(!cfg.apiKey){return(<ThemeCtx.Provider value={{dark,toggle:toggleTheme}}><div style={{minHeight:'100vh',background:'var(--bg-primary)',padding:20}}><div style={{display:'flex',justifyContent:'flex-end',marginBottom:16}}><button className="btn btn-secondary" onClick={toggleTheme}>{dark?'☀️':'🌙'}</button></div><SetupPage onSave={k=>{setCfg({apiKey:k});localStorage.removeItem(CACHE_KEY)}}/></div></ThemeCtx.Provider>)}const setPageAndClose=p=>{setPage(p);setSidebarOpen(false)};return(<ThemeCtx.Provider value={{dark,toggle:toggleTheme}}><DataCtx.Provider value={{data,loading,error,refresh,lastUpdate}}><div style={{display:'flex',height:'100vh',overflow:'hidden'}}><Sidebar page={page} setPage={setPageAndClose}/>{sidebarOpen&&<div onClick={()=>setSidebarOpen(false)} style={{position:'fixed',inset:0,background:'#00000060',zIndex:40}}/>}<div style={{flex:1,display:'flex',flexDirection:'column',overflow:'hidden'}}><div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'12px 18px',borderBottom:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0}}><div style={{display:'flex',alignItems:'center',gap:10}}><button id="menu-btn" className="btn btn-secondary no-print" style={{padding:'6px 10px',display:'none'}} onClick={()=>setSidebarOpen(o=>!o)}>☰</button><div><h1 style={{fontSize:15,fontWeight:700}}>{{dashboard:'Dashboard Principal',reports:'Relatórios Gerenciais',settings:'Configurações'}[page]}</h1>{loading&&<div style={{fontSize:11,color:'var(--text-secondary)',display:'flex',alignItems:'center',gap:4}}><span className="pulse" style={{width:6,height:6,borderRadius:'50%',background:COLORS.blue,display:'inline-block'}}></span>Carregando...</div>}</div></div><button className="btn btn-secondary no-print" style={{padding:'6px 10px'}} onClick={toggleTheme} title={dark?'Modo Claro':'Modo Escuro'}>{dark?'☀️':'🌙'}</button></div>{error&&<div style={{padding:'10px 18px',background:'#ef444422',borderBottom:'1px solid #ef444433',display:'flex',alignItems:'center',justifyContent:'space-between',fontSize:13,flexShrink:0}}><span style={{color:'#ef4444'}}>⚠️ {error==='API_KEY_MISSING'?'Configure a API Key em Configurações':error}</span><div style={{display:'flex',gap:8}}><button className="btn btn-secondary" style={{fontSize:11,padding:'3px 8px'}} onClick={refresh}>Tentar novamente</button><button className="btn btn-secondary" style={{fontSize:11,padding:'3px 8px'}} onClick={()=>setCfg({apiKey:''})}>Reconfigurar</button></div></div>}<div style={{flex:1,overflow:'auto',padding:18}}>{page==='dashboard'&&<DashboardPage/>}{page==='reports'&&<ReportsPage/>}{page==='settings'&&<SettingsPage cfg={cfg} setCfg={setCfg}/>}</div></div></div></DataCtx.Provider></ThemeCtx.Provider>)};
+
+const KPICard=({title,value,icon,color='blue',trend,trendLabel,loading,sub})=>{
+  const cs={blue:{bg:'#3b82f611',border:'#3b82f6',text:'#3b82f6'},green:{bg:'#22c55e11',border:'#22c55e',text:'#22c55e'},purple:{bg:'#a855f711',border:'#a855f7',text:'#a855f7'},orange:{bg:'#f9731611',border:'#f97316',text:'#f97316'},pink:{bg:'#ec489911',border:'#ec4899',text:'#ec4899'},cyan:{bg:'#06b6d411',border:'#06b6d4',text:'#06b6d4'}};
+  const c=cs[color]||cs.blue;
+  return(
+    <div className="card kpi-card p-5 fade-in" style={{borderLeft:`3px solid ${c.border}`}}>
+      <div style={{display:'flex',alignItems:'start',justifyContent:'space-between',marginBottom:12}}>
+        <span style={{fontSize:11,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.05em',fontWeight:600}}>{title}</span>
+        <div style={{background:c.bg,color:c.text,padding:6,borderRadius:8,fontSize:16}}>{icon}</div>
+      </div>
+      {loading?<><Sk h={28} w="70%"/><div style={{marginTop:8}}><Sk h={14} w="50%"/></div></>:
+      <><div style={{fontSize:20,fontWeight:700,lineHeight:1.2,marginBottom:4}}>{value}</div>
+      {sub&&<div style={{fontSize:12,color:'var(--text-secondary)'}}>{sub}</div>}
+      {trend!==undefined&&<div style={{fontSize:12,marginTop:6}} className={trend>=0?'trend-up':'trend-down'}>{trend>=0?'â':'â'} {Math.abs(trend).toFixed(1)}% {trendLabel}</div>}</>}
+    </div>
+  );
+};
+
+const ChartCard=({title,children,h=260,loading})=>(
+  <div className="card p-5 fade-in">
+    <h3 style={{fontSize:12,fontWeight:600,marginBottom:14,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.05em'}}>{title}</h3>
+    {loading?<Sk h={h}/>:<div style={{position:'relative',width:'100%',height:h}}>{children}</div>}
+  </div>
+);
+
+// ââ CHART COMPONENTS âââââââââââââââââââââââââââââââââââââââââââââ
+const useChartRef=()=>{
+  const ref=useRef(null);
+  useEffect(()=>()=>{destroyChart(ref)},[]);
+  return ref;
+};
+
+const LineEvolution=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current||!data?.labels?.length)return;
+    destroyChart(ref);
+    new Chart(ref.current,{type:'line',data:{labels:data.labels,datasets:[
+      {label:'Total',data:data.total,borderColor:COLORS.blue,backgroundColor:COLORS.blue+'22',tension:.4,fill:true,pointRadius:4,pointHoverRadius:6},
+      {label:'MatÃ©ria Prima',data:data.matPrima,borderColor:COLORS.green,backgroundColor:'transparent',tension:.4,borderDash:[5,3],pointRadius:3},
+      {label:'Custo VariÃ¡vel',data:data.variavel,borderColor:COLORS.purple,backgroundColor:'transparent',tension:.4,borderDash:[5,3],pointRadius:3},
+    ]},options:TOPTS(dark)});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+const PieCategoria=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current)return;
+    destroyChart(ref);
+    const tot=data.mp+data.vr;
+    new Chart(ref.current,{type:'doughnut',data:{labels:['MatÃ©ria Prima','Custo VariÃ¡vel'],datasets:[{data:[data.mp,data.vr],backgroundColor:[COLORS.blue,COLORS.purple],borderWidth:0,hoverOffset:8}]},options:{responsive:true,maintainAspectRatio:false,cutout:'65%',plugins:{legend:{position:'bottom',labels:{color:dark?'#94a3b8':'#64748b',padding:16}},tooltip:{backgroundColor:dark?'#1e293b':'#fff',titleColor:dark?'#f1f5f9':'#0f172a',bodyColor:dark?'#94a3b8':'#64748b',borderColor:dark?'#334155':'#e2e8f0',borderWidth:1,callbacks:{label:c=>` ${c.label}: ${fmt.currency(c.raw)} (${tot?fmt.pct(c.raw/tot*100):'0%'})`}}}}});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+const BarFornec=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current||!data?.length)return;
+    destroyChart(ref);
+    const opts=TOPTS(dark);
+    opts.plugins.legend.display=false;
+    new Chart(ref.current,{type:'bar',data:{labels:data.map(f=>f.nome.length>18?f.nome.slice(0,18)+'â¦':f.nome),datasets:[{label:'Total',data:data.map(f=>f.total),backgroundColor:COLORS.blue+'cc',borderRadius:6}]},options:opts});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+const BarProduto=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current||!data?.length)return;
+    destroyChart(ref);
+    const opts={...TOPTS(dark),indexAxis:'y'};
+    opts.plugins.legend.display=false;
+    opts.scales={x:{grid:{color:dark?'#1e293b':'#f1f5f9'},ticks:{color:dark?'#64748b':'#94a3b8',callback:v=>fmt.short(v)}},y:{grid:{display:false},ticks:{color:dark?'#64748b':'#94a3b8'}}};
+    new Chart(ref.current,{type:'bar',data:{labels:data.map(p=>p.nome.length>22?p.nome.slice(0,22)+'â¦':p.nome),datasets:[{label:'Total',data:data.map(p=>p.total),backgroundColor:COLORS.green+'cc',borderRadius:6}]},options:opts});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+const BarComparativo=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current||!data?.labels?.length)return;
+    destroyChart(ref);
+    new Chart(ref.current,{type:'bar',data:{labels:data.labels,datasets:[
+      {label:'MatÃ©ria Prima',data:data.mp,backgroundColor:COLORS.blue+'cc',borderRadius:4},
+      {label:'Custo VariÃ¡vel',data:data.vr,backgroundColor:COLORS.purple+'cc',borderRadius:4},
+    ]},options:TOPTS(dark)});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+const AreaAcumulado=({data,dark})=>{
+  const ref=useChartRef();
+  useEffect(()=>{
+    if(!ref.current||!data?.labels?.length)return;
+    destroyChart(ref);
+    const opts=TOPTS(dark);
+    opts.plugins.tooltip.callbacks.label=c=>` Acumulado: ${fmt.currency(c.raw)}`;
+    new Chart(ref.current,{type:'line',data:{labels:data.labels,datasets:[{label:'Custo Acumulado',data:data.values,borderColor:COLORS.cyan,backgroundColor:COLORS.cyan+'33',fill:true,tension:.4,pointRadius:4}]},options:opts});
+  },[data,dark]);
+  return<canvas ref={ref}/>;
+};
+
+// ââ FILTERS âââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+const Filters=({filters,setFilters,options})=>{
+  const has=Object.values(filters).some(Boolean);
+  return(
+    <div className="card p-4 fade-in no-print">
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}>
+        <span style={{fontSize:13,fontWeight:600}}>ð Filtros</span>
+        {has&&<button className="btn btn-secondary" style={{padding:'4px 10px',fontSize:12}} onClick={()=>setFilters({})}>â Limpar</button>}
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))',gap:10}}>
+        {[{k:'periodo',l:'PerÃ­odo',o:options.periodos},{k:'fornecedor',l:'Fornecedor',o:options.fornecedores},{k:'produto',l:'Produto',o:options.produtos},{k:'uf',l:'UF',o:options.ufs},{k:'categoria',l:'Categoria',o:['MatÃ©ria Prima','VariÃ¡vel']}].map(({k,l,o})=>(
+          <div key={k}>
+            <label style={{fontSize:11,color:'var(--text-secondary)',display:'block',marginBottom:4}}>{l}</label>
+            <select className="input" value={filters[k]||''} onChange={e=>setFilters(p=>({...p,[k]:e.target.value}))}>
+              <option value="">Todos</option>
+              {(o||[]).map(x=><option key={x} value={x}>{x}</option>)}
+            </select>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ââ DASHBOARD PAGE âââââââââââââââââââââââââââââââââââââââââââââââ
+const DashboardPage=()=>{
+  const{data,loading}=useContext(DataCtx);
+  const{dark}=useContext(ThemeCtx);
+  const[filters,setFilters]=useState({});
+  const filtered=useMemo(()=>data.filter(r=>{
+    if(filters.fornecedor&&r.fornecedor!==filters.fornecedor)return false;
+    if(filters.produto&&r.produto!==filters.produto)return false;
+    if(filters.uf&&r.uf!==filters.uf)return false;
+    if(filters.categoria&&r.categoria!==filters.categoria)return false;
+    if(filters.periodo&&r.mesRef!==filters.periodo)return false;
+    return true;
+  }),[data,filters]);
+  const opts=useMemo(()=>({periodos:[...new Set(data.map(r=>r.mesRef).filter(Boolean))].sort(),fornecedores:[...new Set(data.map(r=>r.fornecedor).filter(Boolean))].sort(),produtos:[...new Set(data.map(r=>r.produto).filter(Boolean))].sort(),ufs:[...new Set(data.map(r=>r.uf).filter(Boolean))].sort()}),[data]);
+  const kpis=useMemo(()=>computeKPIs(filtered,data),[filtered,data]);
+  const charts=useMemo(()=>buildCharts(data,filtered),[data,filtered]);
+  return(
+    <div style={{display:'flex',flexDirection:'column',gap:20}}>
+      <Filters filters={filters} setFilters={setFilters} options={opts}/>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(190px,1fr))',gap:14}}>
+        <KPICard loading={loading} title="Total Gasto" value={fmt.currency(kpis.total)} icon="ð°" color="blue"/>
+        <KPICard loading={loading} title="MatÃ©ria Prima" value={fmt.currency(kpis.matPrima)} icon="ð­" color="green" sub={kpis.total?fmt.pct(kpis.matPrima/kpis.total*100)+' do total':''}/>
+        <KPICard loading={loading} title="Custo VariÃ¡vel" value={fmt.currency(kpis.variavel)} icon="ð¦" color="purple" sub={kpis.total?fmt.pct(kpis.variavel/kpis.total*100)+' do total':''}/>
+        <KPICard loading={loading} title="NÂº de Compras" value={fmt.num(kpis.qtd)} icon="ð" color="orange"/>
+        <KPICard loading={loading} title="Ticket MÃ©dio" value={fmt.currency(kpis.ticket)} icon="ð" color="cyan"/>
+        <KPICard loading={loading} title="Top Fornecedor" value={kpis.topF?.nome||'â'} icon="ð" color="pink" sub={kpis.topF?fmt.currency(kpis.topF.total):''} trend={kpis.varPct} trendLabel="vs mÃªs ant."/>
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'2fr 1fr',gap:16}}>
+        <ChartCard title="EvoluÃ§Ã£o Mensal de Custos" loading={loading} h={280}><LineEvolution data={charts.ev} dark={dark}/></ChartCard>
+        <ChartCard title="DistribuiÃ§Ã£o por Categoria" loading={loading} h={280}><PieCategoria data={charts.cat} dark={dark}/></ChartCard>
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:16}}>
+        <ChartCard title="Top 5 Fornecedores" loading={loading} h={240}><BarFornec data={charts.tf} dark={dark}/></ChartCard>
+        <ChartCard title="Top 5 Produtos (Maior Gasto)" loading={loading} h={240}><BarProduto data={charts.tp} dark={dark}/></ChartCard>
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:16}}>
+        <ChartCard title="Comparativo Mensal (Ãltimos 3 meses)" loading={loading} h={240}><BarComparativo data={charts.comp} dark={dark}/></ChartCard>
+        <ChartCard title="Curva de Custo Acumulado" loading={loading} h={240}><AreaAcumulado data={charts.acum} dark={dark}/></ChartCard>
+      </div>
+    </div>
+  );
+};
+
+// ââ REPORTS PAGE âââââââââââââââââââââââââââââââââââââââââââââââââ
+const ReportsPage=()=>{
+  const{data,loading}=useContext(DataCtx);
+  const[tab,setTab]=useState('fin');
+  const byMes=useMemo(()=>groupBy(data,'mesRef'),[data]);
+  const meses=useMemo(()=>Object.keys(byMes).filter(Boolean).sort(),[byMes]);
+  const totalG=sumBy(data,'valorTotal');
+  const byF=useMemo(()=>Object.entries(groupBy(data,'fornecedor')).map(([k,v])=>({nome:k,total:sumBy(v,'valorTotal'),qtd:v.length})).sort((a,b)=>b.total-a.total),[data]);
+  const byC=useMemo(()=>Object.entries(groupBy(data,'categoria')).map(([k,v])=>({cat:k,total:sumBy(v,'valorTotal'),qtd:v.length})).sort((a,b)=>b.total-a.total),[data]);
+
+  const exportCSV=()=>{
+    const h=['Fornecedor','UF','Produto','Custo Unit.','Quantidade','Valor Total','Data','MÃªs Ref','Categoria'];
+    const rows=data.map(r=>[r.fornecedor,r.uf,r.produto,r.custoUnit,r.quantidade,r.valorTotal,r.dataStr,r.mesRef,r.categoria]);
+    const csv=[h,...rows].map(r=>r.map(c=>`"${String(c||'').replace(/"/g,'""')}"`).join(',')).join('\n');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['ï»¿'+csv],{type:'text/csv;charset=utf-8'}));a.download='relatorio_custos.csv';a.click();
+  };
+  const exportXLSX=()=>{
+    const ws_d=[['Fornecedor','UF','Produto','Custo UnitÃ¡rio','Quantidade','Valor Total','Data','MÃªs Ref','Categoria'],...data.map(r=>[r.fornecedor,r.uf,r.produto,r.custoUnit,r.quantidade,r.valorTotal,r.dataStr,r.mesRef,r.categoria])];
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(ws_d),'Dados');
+    XLSX.writeFile(wb,'relatorio_custos.xlsx');
+  };
+
+  const thS={padding:'10px 14px',fontSize:12,fontWeight:600,color:'var(--text-secondary)',textAlign:'left',borderBottom:'1px solid var(--border)',whiteSpace:'nowrap'};
+  const tdS={padding:'10px 14px',fontSize:13,borderBottom:'1px solid var(--border)22'};
+  const tabs=[{id:'fin',l:'Financeiro'},{id:'forn',l:'Fornecedores'},{id:'cat',l:'Categorias'},{id:'det',l:'Dados Detalhados'}];
+
+  return(
+    <div style={{display:'flex',flexDirection:'column',gap:20}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:10}}>
+        <h2 style={{fontSize:18,fontWeight:700}}>ð RelatÃ³rios Gerenciais</h2>
+        <div className="no-print" style={{display:'flex',gap:8}}>
+          <button className="btn btn-secondary" onClick={exportCSV}>â¬ CSV</button>
+          <button className="btn btn-secondary" onClick={exportXLSX}>â¬ Excel</button>
+          <button className="btn btn-primary" onClick={()=>window.print()}>ð¨ PDF</button>
+        </div>
+      </div>
+      <div style={{display:'flex',gap:2,borderBottom:'1px solid var(--border)'}}>
+        {tabs.map(t=><button key={t.id} onClick={()=>setTab(t.id)} style={{padding:'8px 16px',fontSize:13,fontWeight:tab===t.id?600:400,cursor:'pointer',background:'none',border:'none',borderBottom:tab===t.id?`2px solid ${COLORS.blue}`:'2px solid transparent',color:tab===t.id?COLORS.blue:'var(--text-secondary)',marginBottom:'-1px',transition:'all .2s'}}>{t.l}</button>)}
+      </div>
+      {loading?<Sk h={300}/>:(
+        <div className="card fade-in" style={{overflowX:'auto'}}>
+          {tab==='fin'&&<table style={{width:'100%',borderCollapse:'collapse'}}>
+            <thead><tr><th style={thS}>MÃªs Ref.</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>Mat. Prima</th><th style={{...thS,textAlign:'right'}}>VariÃ¡vel</th><th style={{...thS,textAlign:'right'}}>Compras</th><th style={{...thS,textAlign:'right'}}>Ticket MÃ©dio</th></tr></thead>
+            <tbody>
+              {meses.map(m=>{const rows=byMes[m];const tot=sumBy(rows,'valorTotal');const mp=sumBy(rows.filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal');const vr=sumBy(rows.filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal');return(<tr key={m}><td style={tdS}><strong>{m}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(tot)}</td><td style={{...tdS,textAlign:'right',color:COLORS.green}}>{fmt.currency(mp)}</td><td style={{...tdS,textAlign:'right',color:COLORS.purple}}>{fmt.currency(vr)}</td><td style={{...tdS,textAlign:'right'}}>{rows.length}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(rows.length?tot/rows.length:0)}</td></tr>)})}
+              <tr style={{background:'var(--bg-secondary)'}}><td style={{...tdS,fontWeight:700}}>TOTAL</td><td style={{...tdS,textAlign:'right',fontWeight:700,color:COLORS.blue}}>{fmt.currency(totalG)}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(sumBy(data.filter(r=>r.categoria==='MatÃ©ria Prima'),'valorTotal'))}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(sumBy(data.filter(r=>r.categoria!=='MatÃ©ria Prima'),'valorTotal'))}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{data.length}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(data.length?totalG/data.length:0)}</td></tr>
+            </tbody>
+          </table>}
+          {tab==='forn'&&<table style={{width:'100%',borderCollapse:'collapse'}}>
+            <thead><tr><th style={{...thS,width:30}}>#</th><th style={thS}>Fornecedor</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>ParticipaÃ§Ã£o</th><th style={{...thS,textAlign:'right'}}>Compras</th><th style={{...thS,textAlign:'right'}}>Ticket MÃ©dio</th></tr></thead>
+            <tbody>{byF.map((f,i)=><tr key={f.nome}><td style={{...tdS,color:'var(--text-secondary)',fontWeight:600}}>{i+1}</td><td style={tdS}><strong>{f.nome}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(f.total)}</td><td style={{...tdS,textAlign:'right'}}><div style={{display:'flex',alignItems:'center',justifyContent:'flex-end',gap:8}}><span>{totalG?fmt.pct(f.total/totalG*100):'0%'}</span><div style={{width:60,height:6,background:'var(--border)',borderRadius:3}}><div style={{width:`${totalG?f.total/totalG*100:0}%`,height:'100%',background:COLORS.blue,borderRadius:3}}/></div></div></td><td style={{...tdS,textAlign:'right'}}>{f.qtd}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(f.qtd?f.total/f.qtd:0)}</td></tr>)}</tbody>
+          </table>}
+          {tab==='cat'&&<table style={{width:'100%',borderCollapse:'collapse'}}>
+            <thead><tr><th style={thS}>Categoria</th><th style={{...thS,textAlign:'right'}}>Total</th><th style={{...thS,textAlign:'right'}}>ParticipaÃ§Ã£o</th><th style={{...thS,textAlign:'right'}}>Itens</th></tr></thead>
+            <tbody>{byC.map(c=><tr key={c.cat}><td style={tdS}><strong>{c.cat}</strong></td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(c.total)}</td><td style={{...tdS,textAlign:'right'}}><div style={{display:'flex',alignItems:'center',justifyContent:'flex-end',gap:8}}><span>{totalG?fmt.pct(c.total/totalG*100):'0%'}</span><div style={{width:80,height:6,background:'var(--border)',borderRadius:3}}><div style={{width:`${totalG?c.total/totalG*100:0}%`,height:'100%',background:COLORS.purple,borderRadius:3}}/></div></div></td><td style={{...tdS,textAlign:'right'}}>{c.qtd}</td></tr>)}</tbody>
+          </table>}
+          {tab==='det'&&<div><div style={{padding:'10px 14px',fontSize:12,color:'var(--text-secondary)'}}>Exibindo {Math.min(data.length,500)} de {data.length} registros</div><div style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse'}}><thead><tr>{['Fornecedor','UF','Produto','Custo Unit.','Qtd.','Valor Total','Data','MÃªs Ref','Categoria'].map(h=><th key={h} style={thS}>{h}</th>)}</tr></thead><tbody>{data.slice(0,500).map((r,i)=><tr key={i}><td style={tdS}>{r.fornecedor}</td><td style={tdS}>{r.uf}</td><td style={tdS}>{r.produto}</td><td style={{...tdS,textAlign:'right'}}>{fmt.currency(r.custoUnit)}</td><td style={{...tdS,textAlign:'right'}}>{fmt.num(r.quantidade)}</td><td style={{...tdS,textAlign:'right',fontWeight:600}}>{fmt.currency(r.valorTotal)}</td><td style={tdS}>{r.dataStr}</td><td style={tdS}>{r.mesRef}</td><td style={tdS}><span className="badge" style={{background:r.categoria==='MatÃ©ria Prima'?COLORS.blue+'22':COLORS.purple+'22',color:r.categoria==='MatÃ©ria Prima'?COLORS.blue:COLORS.purple}}>{r.categoria}</span></td></tr>)}</tbody></table></div></div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ââ SETUP PAGE âââââââââââââââââââââââââââââââââââââââââââââââââââ
+const SetupPage=({onSave})=>{
+  const[key,setKey]=useState('');
+  const[loading,setLoading]=useState(false);
+  const[msg,setMsg]=useState(null);
+  const test=async()=>{
+    if(!key.trim()){setMsg({t:'e',txt:'Digite a API Key primeiro.'});return}
+    setLoading(true);setMsg(null);
+    try{
+      const r=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?key=${key.trim()}`);
+      const j=await r.json();
+      if(j.error)throw new Error(j.error.message);
+      setMsg({t:'s',txt:`â ConexÃ£o OK! Planilha: "${j.properties?.title}"`});
+    }catch(e){setMsg({t:'e',txt:`â ${e.message}`})}
+    finally{setLoading(false)}
+  };
+  return(
+    <div style={{maxWidth:540,margin:'0 auto',padding:'20px 0'}}>
+      <div className="card p-6 fade-in">
+        <div style={{textAlign:'center',marginBottom:24}}>
+          <div style={{fontSize:48,marginBottom:12}}>ð</div>
+          <h2 style={{fontSize:20,fontWeight:700,marginBottom:8}}>Configurar Google Sheets API</h2>
+          <p style={{color:'var(--text-secondary)',fontSize:14,lineHeight:1.6}}>Conecte seu dashboard Ã  planilha do Google Sheets em 5 minutos.</p>
+        </div>
+        <div style={{background:'var(--bg-secondary)',borderRadius:10,padding:16,marginBottom:20}}>
+          <p style={{fontSize:13,fontWeight:600,marginBottom:10}}>ð Passo a passo para criar sua API Key gratuita:</p>
+          <ol style={{fontSize:13,color:'var(--text-secondary)',lineHeight:2.2,paddingLeft:18}}>
+            <li>Acesse <a href="https://console.cloud.google.com" target="_blank" rel="noreferrer" style={{color:COLORS.blue}}>console.cloud.google.com</a></li>
+            <li>Crie ou selecione um projeto</li>
+            <li>Menu â <strong>APIs & Services</strong> â <strong>Enable APIs & Services</strong></li>
+            <li>Pesquise e habilite <strong>"Google Sheets API"</strong></li>
+            <li>Menu â <strong>Credentials</strong> â <strong>+ Create Credentials</strong> â <strong>API Key</strong></li>
+            <li>Copie a chave gerada e cole no campo abaixo</li>
+          </ol>
+        </div>
+        <div style={{marginBottom:16}}>
+          <label style={{fontSize:12,fontWeight:600,display:'block',marginBottom:6,color:'var(--text-secondary)'}}>SUA GOOGLE API KEY</label>
+          <input className="input" type="password" placeholder="AIzaSy..." value={key} onChange={e=>setKey(e.target.value)} onKeyDown={e=>e.key==='Enter'&&test()}/>
+        </div>
+        {msg&&<div style={{padding:'10px 14px',borderRadius:8,fontSize:13,marginBottom:16,background:msg.t==='s'?'#22c55e22':'#ef444422',color:msg.t==='s'?'#22c55e':'#ef4444',border:`1px solid ${msg.t==='s'?'#22c55e44':'#ef444444'}`}}>{msg.txt}</div>}
+        <div style={{display:'flex',gap:10}}>
+          <button className="btn btn-secondary" style={{flex:1}} onClick={test} disabled={loading}>{loading?'ð Testando...':'ð§ª Testar ConexÃ£o'}</button>
+          <button className="btn btn-primary" style={{flex:1}} onClick={()=>msg?.t==='s'&&onSave(key.trim())} disabled={!msg||msg.t!=='s'}>â Salvar e Conectar</button>
+        </div>
+        <p style={{fontSize:11,color:'var(--text-secondary)',textAlign:'center',marginTop:16,lineHeight:1.6}}>â ï¸ A planilha deve estar compartilhada como <strong>"Qualquer pessoa com o link pode visualizar"</strong>.<br/>Sua chave Ã© salva apenas no seu navegador (localStorage).</p>
+      </div>
+    </div>
+  );
+};
+
+const SettingsPage=({cfg,setCfg})=>{
+  const[key,setKey]=useState(cfg.apiKey||'');
+  const[ok,setOk]=useState(false);
+  const save=()=>{setCfg({apiKey:key});localStorage.removeItem(CACHE_KEY);setOk(true);setTimeout(()=>setOk(false),2000)};
+  return(
+    <div style={{maxWidth:520,margin:'0 auto',padding:'20px 0'}}>
+      <div className="card p-6 fade-in">
+        <h2 style={{fontSize:18,fontWeight:700,marginBottom:20}}>âï¸ ConfiguraÃ§Ãµes</h2>
+        <div style={{marginBottom:16}}><label style={{fontSize:12,fontWeight:600,display:'block',marginBottom:6,color:'var(--text-secondary)'}}>GOOGLE SHEETS API KEY</label><input className="input" type="password" value={key} onChange={e=>setKey(e.target.value)} placeholder="AIzaSy..."/></div>
+        <div style={{marginBottom:20,padding:14,background:'var(--bg-secondary)',borderRadius:10,fontSize:12,color:'var(--text-secondary)',lineHeight:1.8}}>
+          <strong style={{display:'block',marginBottom:4}}>Planilha conectada:</strong>
+          ID: <code>{SHEET_ID}</code><br/>
+          GID (aba): <code>{SHEET_GID}</code><br/>
+          Auto-refresh: a cada 3 minutos<br/>
+          Ãltima atualizaÃ§Ã£o: salva em cache local
+        </div>
+        <button className="btn btn-primary" style={{width:'100%'}} onClick={save}>{ok?'â Salvo!':'ð¾ Salvar ConfiguraÃ§Ãµes'}</button>
+        <div style={{marginTop:12,textAlign:'center'}}><button style={{fontSize:12,color:'var(--text-secondary)',background:'none',border:'none',cursor:'pointer'}} onClick={()=>{localStorage.removeItem(CACHE_KEY);window.location.reload()}}>ð Limpar cache e recarregar</button></div>
+      </div>
+    </div>
+  );
+};
+
+// ââ SIDEBAR âââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+const Sidebar=({page,setPage})=>{
+  const{data,lastUpdate,refresh,loading}=useContext(DataCtx);
+  const nav=[{id:'dashboard',l:'ð Dashboard'},{id:'reports',l:'ð RelatÃ³rios'},{id:'settings',l:'âï¸ ConfiguraÃ§Ãµes'}];
+  return(
+    <div id="sidebar" className="sidebar" style={{width:210,flexShrink:0,padding:'16px 10px',display:'flex',flexDirection:'column',gap:6}}>
+      <div style={{padding:'8px 8px 16px',marginBottom:2,borderBottom:'1px solid var(--border)'}}>
+        <div style={{fontWeight:800,fontSize:14}}>ð° Cost Dashboard</div>
+        <div style={{fontSize:11,color:'var(--text-secondary)',marginTop:2}}>ImpÃ©rio das Bobinas</div>
+      </div>
+      {nav.map(n=><div key={n.id} className={`nav-item${page===n.id?' active':''}`} onClick={()=>setPage(n.id)}>{n.l}</div>)}
+      <div style={{marginTop:'auto',paddingTop:14,borderTop:'1px solid var(--border)'}}>
+        {lastUpdate&&<div style={{fontSize:11,color:'var(--text-secondary)',marginBottom:6}}>ð {lastUpdate.toLocaleTimeString('pt-BR')}</div>}
+        {data.length>0&&<div style={{fontSize:11,color:'var(--text-secondary)',marginBottom:10}}>{data.length} registros</div>}
+        <button className="btn btn-secondary" style={{width:'100%',fontSize:12}} onClick={refresh} disabled={loading}>{loading?'â³ Carregando...':'ð Atualizar Agora'}</button>
+      </div>
+    </div>
+  );
+};
+
+// ââ APP ROOT ââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+const App=()=>{
+  const[dark,setDark]=useState(true);
+  const[page,setPage]=useState('dashboard');
+  const[sidebarOpen,setSidebarOpen]=useState(false);
+  const[cfg,setCfg]=useConfig();
+
+  const toggleTheme=()=>{
+    setDark(d=>{const n=!d;document.body.className=n?'':'lm';setChartDefaults(n);return n});
+  };
+  useEffect(()=>{document.body.className='';setChartDefaults(true)},[]);
+
+  const{data,loading,error,refresh,lastUpdate}=useSheetData(cfg.apiKey);
+
+  if(!cfg.apiKey){
+    return(
+      <ThemeCtx.Provider value={{dark,toggle:toggleTheme}}>
+        <div style={{minHeight:'100vh',background:'var(--bg-primary)',padding:20}}>
+          <div style={{display:'flex',justifyContent:'flex-end',marginBottom:16}}>
+            <button className="btn btn-secondary" onClick={toggleTheme}>{dark?'âï¸':'ð'}</button>
+          </div>
+          <SetupPage onSave={k=>{setCfg({apiKey:k});localStorage.removeItem(CACHE_KEY)}}/>
+        </div>
+      </ThemeCtx.Provider>
+    );
+  }
+
+  const setPageAndClose=p=>{setPage(p);setSidebarOpen(false)};
+
+  return(
+    <ThemeCtx.Provider value={{dark,toggle:toggleTheme}}>
+      <DataCtx.Provider value={{data,loading,error,refresh,lastUpdate}}>
+        <div style={{display:'flex',height:'100vh',overflow:'hidden'}}>
+          <Sidebar page={page} setPage={setPageAndClose}/>
+          {sidebarOpen&&<div onClick={()=>setSidebarOpen(false)} style={{position:'fixed',inset:0,background:'#00000060',zIndex:40}}/>}
+          <div style={{flex:1,display:'flex',flexDirection:'column',overflow:'hidden'}}>
+            {/* Header */}
+            <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'12px 18px',borderBottom:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0}}>
+              <div style={{display:'flex',alignItems:'center',gap:10}}>
+                <button id="menu-btn" className="btn btn-secondary no-print" style={{padding:'6px 10px',display:'none'}} onClick={()=>setSidebarOpen(o=>!o)}>â°</button>
+                <div>
+                  <h1 style={{fontSize:15,fontWeight:700}}>{{dashboard:'Dashboard Principal',reports:'RelatÃ³rios Gerenciais',settings:'ConfiguraÃ§Ãµes'}[page]}</h1>
+                  {loading&&<div style={{fontSize:11,color:'var(--text-secondary)',display:'flex',alignItems:'center',gap:4}}><span className="pulse" style={{width:6,height:6,borderRadius:'50%',background:COLORS.blue,display:'inline-block'}}></span>Carregando...</div>}
+                </div>
+              </div>
+              <button className="btn btn-secondary no-print" style={{padding:'6px 10px'}} onClick={toggleTheme} title={dark?'Modo Claro':'Modo Escuro'}>{dark?'âï¸':'ð'}</button>
+            </div>
+            {/* Error Banner */}
+            {error&&<div style={{padding:'10px 18px',background:'#ef444422',borderBottom:'1px solid #ef444433',display:'flex',alignItems:'center',justifyContent:'space-between',fontSize:13,flexShrink:0}}>
+              <span style={{color:'#ef4444'}}>â ï¸ {error==='API_KEY_MISSING'?'Configure a API Key em ConfiguraÃ§Ãµes':error}</span>
+              <div style={{display:'flex',gap:8}}>
+                <button className="btn btn-secondary" style={{fontSize:11,padding:'3px 8px'}} onClick={refresh}>Tentar novamente</button>
+                <button className="btn btn-secondary" style={{fontSize:11,padding:'3px 8px'}} onClick={()=>setCfg({apiKey:''})}>Reconfigurar</button>
+              </div>
+            </div>}
+            {/* Content */}
+            <div style={{flex:1,overflow:'auto',padding:18}}>
+              {page==='dashboard'&&<DashboardPage/>}
+              {page==='reports'&&<ReportsPage/>}
+              {page==='settings'&&<SettingsPage cfg={cfg} setCfg={setCfg}/>}
+            </div>
+          </div>
+        </div>
+      </DataCtx.Provider>
+    </ThemeCtx.Provider>
+  );
+};
+
 const root=ReactDOM.createRoot(document.getElementById('root'));
 root.render(<App/>);
 </script>
 </body>
-  </html>
+</html>
